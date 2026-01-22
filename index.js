@@ -1,88 +1,89 @@
-import express from "express";
-import axios from "axios";
-import fs from "fs";
-import { exec } from "child_process";
-import { v4 as uuid } from "uuid";
-import path from "path";
+const express = require("express");
+const { exec } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const axios = require("axios");
+const { v4: uuid } = require("uuid");
 
 const app = express();
+const PORT = process.env.PORT || 3000;
+
 app.use(express.json({ limit: "50mb" }));
 
-const TMP = "/tmp";
+// Health check
+app.get("/", (req, res) => {
+  res.json({ status: "ok", service: "ffmpeg-merge" });
+});
 
-async function download(url, filePath) {
-  const res = await axios.get(url, { responseType: "stream" });
-  await new Promise((resolve, reject) => {
-    const stream = fs.createWriteStream(filePath);
-    res.data.pipe(stream);
+// Download helper
+async function download(url, outputPath) {
+  const response = await axios({
+    method: "GET",
+    url,
+    responseType: "stream",
+  });
+
+  return new Promise((resolve, reject) => {
+    const stream = fs.createWriteStream(outputPath);
+    response.data.pipe(stream);
     stream.on("finish", resolve);
     stream.on("error", reject);
   });
 }
 
-/**
- * POST /merge
- * {
- *   videos: [url1, url2, url3],
- *   audio: "audio_url"
- * }
- */
+// Merge endpoint
 app.post("/merge", async (req, res) => {
+  const { videos } = req.body;
+
+  if (!Array.isArray(videos) || videos.length < 2) {
+    return res.status(400).json({
+      error: "Provide at least 2 video URLs",
+    });
+  }
+
+  const jobId = uuid();
+  const workDir = path.join("/tmp", jobId);
+  fs.mkdirSync(workDir, { recursive: true });
+
   try {
-    const { videos, audio } = req.body;
-    if (!videos?.length || !audio) {
-      return res.status(400).json({ error: "videos[] and audio required" });
-    }
-
-    const id = uuid();
-    const workDir = path.join(TMP, id);
-    fs.mkdirSync(workDir);
-
     // Download videos
-    const videoFiles = [];
+    const files = [];
     for (let i = 0; i < videos.length; i++) {
-      const p = `${workDir}/v${i}.mp4`;
-      await download(videos[i], p);
-      videoFiles.push(p);
+      const filePath = path.join(workDir, `v${i}.mp4`);
+      await download(videos[i], filePath);
+      files.push(filePath);
     }
 
-    // Download audio
-    const audioPath = `${workDir}/audio.mp3`;
-    await download(audio, audioPath);
-
-    // Create concat list
-    const concatFile = `${workDir}/list.txt`;
+    // Create concat file
+    const listPath = path.join(workDir, "list.txt");
     fs.writeFileSync(
-      concatFile,
-      videoFiles.map(v => `file '${v}'`).join("\n")
+      listPath,
+      files.map(f => `file '${f}'`).join("\n")
     );
 
-    const mergedVideo = `${workDir}/merged.mp4`;
-    const finalVideo = `${workDir}/final.mp4`;
+    const outputPath = path.join(workDir, "output.mp4");
 
-    // Merge videos
-    await execPromise(
-      `ffmpeg -y -f concat -safe 0 -i ${concatFile} -c copy ${mergedVideo}`
-    );
+    const cmd = `
+      ffmpeg -y -f concat -safe 0 -i ${listPath} \
+      -c copy ${outputPath}
+    `;
 
-    // Add audio
-    await execPromise(
-      `ffmpeg -y -i ${mergedVideo} -i ${audioPath} -map 0:v -map 1:a -shortest -c:v copy ${finalVideo}`
-    );
+    exec(cmd, (err) => {
+      if (err) {
+        console.error(err);
+        return res.status(500).json({ error: "FFmpeg failed" });
+      }
 
-    res.sendFile(finalVideo);
+      res.setHeader("Content-Type", "video/mp4");
+      res.sendFile(outputPath);
+    });
 
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
   }
 });
 
-function execPromise(cmd) {
-  return new Promise((resolve, reject) => {
-    exec(cmd, (err) => (err ? reject(err) : resolve()));
-  });
-}
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log("FFmpeg service running on", PORT));
+app.listen(PORT, () => {
+  console.log(`FFmpeg merge running on port ${PORT}`);
+});
