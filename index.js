@@ -8,14 +8,18 @@ const { v4: uuid } = require("uuid");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: "50mb" }));
+app.use(express.json({ limit: "100mb" }));
 
-// Health check
-app.get("/", (req, res) => {
-  res.json({ status: "ok", service: "ffmpeg-merge" });
+// -------------------- HEALTH --------------------
+app.get("/", (_, res) => {
+  res.json({
+    status: "ok",
+    service: "ffmpeg-shorts-service",
+    endpoint: "/shorts"
+  });
 });
 
-// Download helper
+// -------------------- HELPERS --------------------
 async function download(url, outputPath) {
   const response = await axios({
     method: "GET",
@@ -31,14 +35,33 @@ async function download(url, outputPath) {
   });
 }
 
-// Merge endpoint
-app.post("/merge", async (req, res) => {
-  const { videos } = req.body;
-
-  if (!Array.isArray(videos) || videos.length < 2) {
-    return res.status(400).json({
-      error: "Provide at least 2 video URLs",
+function execPromise(cmd) {
+  return new Promise((resolve, reject) => {
+    exec(cmd, (err) => {
+      if (err) reject(err);
+      else resolve();
     });
+  });
+}
+
+// =================================================
+// 🔥 SINGLE ENDPOINT — DOES EVERYTHING
+// =================================================
+// POST /shorts
+// {
+//   "videos": ["url1", "url2", "url3"],
+//   "audioUrl": "mp3-url",
+//   "subtitles": "OPTIONAL SRT TEXT"
+// }
+
+app.post("/shorts", async (req, res) => {
+  const { videos, audioUrl, subtitles } = req.body;
+
+  if (!Array.isArray(videos) || videos.length < 1) {
+    return res.status(400).json({ error: "videos[] is required" });
+  }
+  if (!audioUrl) {
+    return res.status(400).json({ error: "audioUrl is required" });
   }
 
   const jobId = uuid();
@@ -46,44 +69,70 @@ app.post("/merge", async (req, res) => {
   fs.mkdirSync(workDir, { recursive: true });
 
   try {
-    // Download videos
-    const files = [];
+    // ---------- 1. DOWNLOAD VIDEOS ----------
+    const videoFiles = [];
     for (let i = 0; i < videos.length; i++) {
-      const filePath = path.join(workDir, `v${i}.mp4`);
-      await download(videos[i], filePath);
-      files.push(filePath);
+      const p = path.join(workDir, `v${i}.mp4`);
+      await download(videos[i], p);
+      videoFiles.push(p);
     }
 
-    // Create concat file
-    const listPath = path.join(workDir, "list.txt");
+    // ---------- 2. MERGE VIDEOS ----------
+    const listFile = path.join(workDir, "list.txt");
     fs.writeFileSync(
-      listPath,
-      files.map(f => `file '${f}'`).join("\n")
+      listFile,
+      videoFiles.map(v => `file '${v}'`).join("\n")
     );
 
-    const outputPath = path.join(workDir, "output.mp4");
+    const mergedVideo = path.join(workDir, "merged.mp4");
 
-    const cmd = `
-      ffmpeg -y -f concat -safe 0 -i ${listPath} \
-      -c copy ${outputPath}
+    await execPromise(
+      `ffmpeg -y -f concat -safe 0 -i ${listFile} -c copy ${mergedVideo}`
+    );
+
+    // ---------- 3. DOWNLOAD AUDIO ----------
+    const audioPath = path.join(workDir, "audio.mp3");
+    await download(audioUrl, audioPath);
+
+    // ---------- 4. OPTIONAL SUBTITLES ----------
+    let subtitleFilter = "";
+    if (subtitles) {
+      const srtPath = path.join(workDir, "subs.srt");
+      fs.writeFileSync(srtPath, subtitles);
+      subtitleFilter = `,subtitles=${srtPath}`;
+    }
+
+    // ---------- 5. FINAL RENDER ----------
+    const finalVideo = path.join(workDir, "final.mp4");
+
+    const ffmpegCmd = `
+      ffmpeg -y
+      -i ${mergedVideo}
+      -i ${audioPath}
+      -vf "scale=1080:1920:force_original_aspect_ratio=increase,
+           crop=1080:1920${subtitleFilter}"
+      -t 30
+      -map 0:v
+      -map 1:a
+      -c:v libx264
+      -c:a aac
+      -shortest
+      ${finalVideo}
     `;
 
-    exec(cmd, (err) => {
-      if (err) {
-        console.error(err);
-        return res.status(500).json({ error: "FFmpeg failed" });
-      }
+    await execPromise(ffmpegCmd);
 
-      res.setHeader("Content-Type", "video/mp4");
-      res.sendFile(outputPath);
-    });
+    // ---------- 6. RETURN FINAL VIDEO ----------
+    res.setHeader("Content-Type", "video/mp4");
+    res.sendFile(finalVideo);
 
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
   }
 });
 
+// -------------------- START --------------------
 app.listen(PORT, () => {
-  console.log(`FFmpeg merge running on port ${PORT}`);
+  console.log(`🎬 FFmpeg Shorts Service running on port ${PORT}`);
 });

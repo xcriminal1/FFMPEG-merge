@@ -1,5 +1,5 @@
 {
-  "name": "ffmpeg-merge",
+  "name": "ffmpeg-shorts-service",
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
