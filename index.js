@@ -175,6 +175,53 @@ app.post(
 
 
 
+
+
+app.post("/merge-captions", upload.single("video"), async (req, res) => {
+  const id = uuid();
+  const dir = `/tmp/${id}`;
+  fs.mkdirSync(dir, { recursive: true });
+
+  try {
+    const { captions } = req.body;
+    const videoFile = req.file;
+
+    if (!videoFile || !captions) {
+      return res.status(400).json({
+        error: "video file and captions required"
+      });
+    }
+
+    const videoPath = path.join(dir, "input.mp4");
+    const outputPath = path.join(dir, "final.mp4");
+
+    fs.writeFileSync(videoPath, videoFile.buffer);
+
+    // SIMPLE, FAST caption overlay
+    await runFFmpeg([
+      "-i", videoPath,
+      "-vf",
+      `drawtext=text='${captions.replace(/:/g, "\\:")}':fontcolor=white:fontsize=40:box=1:boxcolor=black@0.5:x=(w-text_w)/2:y=h-120`,
+      "-preset", "ultrafast",
+      "-movflags", "+faststart",
+      outputPath
+    ]);
+
+    res.setHeader("Content-Type", "video/mp4");
+    res.setHeader("Content-Disposition", `attachment; filename="captioned.mp4"`);
+
+    fs.createReadStream(outputPath).pipe(res);
+
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "merge-captions failed" });
+  }
+});
+
+
+
+
+
 app.listen(PORT, () =>
   console.log("✅ FAST & STABLE merge service running")
 );
