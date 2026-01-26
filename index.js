@@ -8,6 +8,18 @@ const { v4: uuid } = require("uuid");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+const multer = require("multer");
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: "/tmp",
+    filename: (req, file, cb) => {
+      cb(null, `input-${Date.now()}.mp4`);
+    }
+  })
+});
+
+
 app.use(express.json({ limit: "50mb" }));
 
 async function download(url, dest) {
