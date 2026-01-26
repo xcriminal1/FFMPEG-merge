@@ -1,11 +1,15 @@
-FROM node:18-bullseye
+FROM node:18
 
+# Install FFmpeg
 RUN apt-get update && apt-get install -y ffmpeg
 
 WORKDIR /app
-COPY package.json .
+
+COPY package*.json ./
 RUN npm install
 
 COPY . .
+
+EXPOSE 3000
 
 CMD ["npm", "start"]
