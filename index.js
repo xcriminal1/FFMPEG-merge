@@ -15,12 +15,16 @@ function runFFmpeg(args) {
       stdio: ["ignore", "ignore", "pipe"]
     });
 
-    let err = "";
-    ff.stderr.on("data", d => err += d.toString());
+    let stderr = "";
+    ff.stderr.on("data", d => stderr += d.toString());
 
     ff.on("close", code => {
       if (code === 0) resolve();
-      else reject(new Error(err || "FFmpeg failed"));
+      else reject(new Error(stderr || "FFmpeg failed"));
+    });
+
+    ff.on("error", err => {
+      reject(err);
     });
   });
 }
@@ -31,7 +35,7 @@ app.get("/", (_, res) => {
 });
 
 /* =================================================
-   MERGE VIDEO ONLY – NOTHING ELSE
+   MERGE VIDEO ONLY (SAFE FOR MIXED RESOLUTIONS)
 ================================================= */
 app.post("/merge-video", async (req, res) => {
   const jobId = uuid();
@@ -46,13 +50,19 @@ app.post("/merge-video", async (req, res) => {
 
     const args = ["-y", "-loglevel", "error"];
 
-    // inputs
+    // add inputs
     videos.forEach(v => args.push("-i", v));
 
-    // concat (NO filters, NO scale, NO audio)
+    // MINIMAL compatibility fix (NO scale / NO crop)
+    const normalize = videos
+      .map((_, i) => `[${i}:v]format=yuv420p[v${i}]`)
+      .join(";");
+
+    const concatInputs = videos.map((_, i) => `[v${i}]`).join("");
+
     args.push(
       "-filter_complex",
-      `[${videos.map((_, i) => `${i}:v`).join("][")}]concat=n=${videos.length}:v=1:a=0[v]`,
+      `${normalize};${concatInputs}concat=n=${videos.length}:v=1:a=0[v]`,
       "-map", "[v]",
       "-c:v", "libx264",
       "-preset", "ultrafast",
@@ -70,8 +80,9 @@ app.post("/merge-video", async (req, res) => {
       videoUrl: `/download/${jobId}`
     });
 
-  } catch (e) {
-    res.status(500).json({ error: e.message });
+  } catch (err) {
+    console.error("MERGE ERROR:", err.message);
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -84,5 +95,5 @@ app.get("/download/:id", (req, res) => {
 
 /* ---------------- START ---------------- */
 app.listen(PORT, () => {
-  console.log(`🚀 FFmpeg Merge API running on ${PORT}`);
+  console.log(`🚀 FFmpeg Merge API running on port ${PORT}`);
 });
