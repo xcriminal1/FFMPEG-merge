@@ -177,46 +177,72 @@ app.post(
 
 
 
-app.post("/merge-captions", upload.single("video"), async (req, res) => {
+// =====================
+// MERGE CAPTIONS ROUTE
+// =====================
+app.post("/merge-captions", async (req, res) => {
   const id = uuid();
   const dir = `/tmp/${id}`;
   fs.mkdirSync(dir, { recursive: true });
 
   try {
-    const { captions } = req.body;
-    const videoFile = req.file;
-
-    if (!videoFile || !captions) {
+    // ---- VALIDATION ----
+    if (!req.file || !req.body.captions) {
       return res.status(400).json({
         error: "video file and captions required"
       });
     }
 
-    const videoPath = path.join(dir, "input.mp4");
-    const outputPath = path.join(dir, "final.mp4");
+    const videoPath = `${dir}/input.mp4`;
+    const outputPath = `${dir}/captioned.mp4`;
 
-    fs.writeFileSync(videoPath, videoFile.buffer);
+    // ---- SAVE VIDEO ----
+    fs.writeFileSync(videoPath, req.file.buffer);
 
-    // SIMPLE, FAST caption overlay
+    // ---- ESCAPE TEXT FOR FFMPEG ----
+    const safeText = req.body.captions
+      .replace(/\\/g, "\\\\")
+      .replace(/:/g, "\\:")
+      .replace(/'/g, "\\'")
+      .replace(/\n/g, " ")
+      .replace(/\r/g, " ");
+
+    // ---- FFMPEG DRAW TEXT ----
     await runFFmpeg([
+      "-y",
       "-i", videoPath,
       "-vf",
-      `drawtext=text='${captions.replace(/:/g, "\\:")}':fontcolor=white:fontsize=40:box=1:boxcolor=black@0.5:x=(w-text_w)/2:y=h-120`,
-      "-preset", "ultrafast",
+      `drawtext=text='${safeText}':fontcolor=white:fontsize=36:box=1:boxcolor=black@0.6:boxborderw=10:x=(w-text_w)/2:y=h-140`,
+      "-codec:a", "copy",
       "-movflags", "+faststart",
       outputPath
     ]);
 
+    // ---- SEND RESULT ----
     res.setHeader("Content-Type", "video/mp4");
-    res.setHeader("Content-Disposition", `attachment; filename="captioned.mp4"`);
+    res.setHeader("Content-Disposition", "attachment; filename=captioned.mp4");
 
-    fs.createReadStream(outputPath).pipe(res);
+    const stream = fs.createReadStream(outputPath);
+    stream.pipe(res);
+
+    stream.on("close", () => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
 
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: "merge-captions failed" });
+    console.error("merge-captions failed:", e.message);
+
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+
+    res.status(500).json({
+      error: "merge-captions failed",
+      ffmpeg: e.message.slice(0, 3000)
+    });
   }
 });
+
 
 
 
