@@ -1,9 +1,5 @@
 // ============================================
-// SIMPLE VIDEO MERGER SERVICE
-// ============================================
-// Takes: video URLs array + audio URL
-// Does: Merge videos + add audio + hardcode captions
-// Returns: Final MP4
+// SIMPLE VIDEO MERGER - FIXED VERSION
 // ============================================
 
 const express = require("express");
@@ -21,7 +17,6 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: "100mb" }));
 app.use(express.urlencoded({ extended: true }));
 
-// CORS
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
   res.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -30,16 +25,14 @@ app.use((req, res, next) => {
   next();
 });
 
-// ============================================
-// HELPERS
-// ============================================
-
+// Download helper
 async function downloadFile(url, outputPath) {
   const response = await axios({
     method: "GET",
     url,
     responseType: "stream",
     timeout: 120000,
+    maxRedirects: 5,
     headers: {
       "User-Agent": "Mozilla/5.0"
     }
@@ -54,6 +47,7 @@ async function downloadFile(url, outputPath) {
   });
 }
 
+// SRT generator
 function generateSRT(text, duration = 60) {
   const words = text.split(" ");
   const wordsPerLine = 5;
@@ -84,36 +78,27 @@ function generateSRT(text, duration = 60) {
   return srt;
 }
 
-// ============================================
-// MAIN ENDPOINT
-// ============================================
-
+// Health check
 app.get("/", (req, res) => {
   res.json({
     status: "ok",
-    service: "Simple Video Merger",
-    version: "1.0.0",
-    usage: {
-      endpoint: "POST /merge",
-      body: {
-        videos: ["url1", "url2", "url3"],
-        audioUrl: "audio-url",
-        captionText: "optional text for captions"
-      }
+    service: "Video Merger v2",
+    endpoints: {
+      merge: "POST /merge"
     }
   });
 });
 
+// Main endpoint
 app.post("/merge", async (req, res) => {
   const jobId = uuid();
   const workDir = path.join("/tmp", jobId);
   
-  console.log(`\n[${jobId}] Starting merge...`);
+  console.log(`\n[${jobId}] === START ===`);
 
   try {
     const { videos, audioUrl, captionText } = req.body;
 
-    // Validate
     if (!Array.isArray(videos) || videos.length === 0) {
       return res.status(400).json({ error: "videos array required" });
     }
@@ -122,73 +107,79 @@ app.post("/merge", async (req, res) => {
     }
 
     await fs.mkdir(workDir, { recursive: true });
+    console.log(`[${jobId}] Created work dir: ${workDir}`);
 
-    // ========== 1. DOWNLOAD VIDEOS ==========
+    // Step 1: Download videos
     console.log(`[${jobId}] Downloading ${videos.length} videos...`);
     const videoFiles = [];
 
     for (let i = 0; i < videos.length; i++) {
       const vPath = path.join(workDir, `v${i}.mp4`);
+      console.log(`[${jobId}]   Downloading ${i + 1}/${videos.length}...`);
       await downloadFile(videos[i], vPath);
       videoFiles.push(vPath);
-      console.log(`[${jobId}] ✓ Video ${i + 1}/${videos.length}`);
     }
+    console.log(`[${jobId}] ✓ Videos downloaded`);
 
-    // ========== 2. MERGE VIDEOS ==========
+    // Step 2: Merge videos
     console.log(`[${jobId}] Merging videos...`);
     const listFile = path.join(workDir, "list.txt");
-    await fs.writeFile(listFile, videoFiles.map(v => `file '${v}'`).join("\n"));
+    const listContent = videoFiles.map(v => `file '${v}'`).join("\n");
+    await fs.writeFile(listFile, listContent);
 
     const merged = path.join(workDir, "merged.mp4");
-    await execPromise(`ffmpeg -y -f concat -safe 0 -i "${listFile}" -c copy "${merged}"`);
-    console.log(`[${jobId}] ✓ Merged`);
+    
+    const mergeCmd = `ffmpeg -y -f concat -safe 0 -i "${listFile}" -c copy "${merged}"`;
+    console.log(`[${jobId}] Running: ${mergeCmd}`);
+    
+    try {
+      const { stderr } = await execPromise(mergeCmd);
+      console.log(`[${jobId}] Merge stderr: ${stderr.substring(0, 200)}`);
+    } catch (err) {
+      console.error(`[${jobId}] Merge error:`, err.message);
+      throw new Error(`Video merge failed: ${err.message}`);
+    }
+    
+    console.log(`[${jobId}] ✓ Videos merged`);
 
-    // ========== 3. DOWNLOAD AUDIO ==========
+    // Step 3: Download audio
     console.log(`[${jobId}] Downloading audio...`);
     const audio = path.join(workDir, "audio.mp3");
     await downloadFile(audioUrl, audio);
     console.log(`[${jobId}] ✓ Audio downloaded`);
 
-    // ========== 4. CAPTIONS (OPTIONAL) ==========
-    let subsFilter = "";
-    if (captionText && captionText.trim()) {
-      console.log(`[${jobId}] Generating captions...`);
-      const srt = generateSRT(captionText);
-      const srtPath = path.join(workDir, "subs.srt");
-      await fs.writeFile(srtPath, srt);
-      
-      const escapedPath = srtPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-      subsFilter = `,subtitles='${escapedPath}':force_style='FontName=Arial Bold,Fontsize=28,PrimaryColour=&Hffffff&,OutlineColour=&H000000&,Outline=3,Alignment=2,MarginV=50'`;
-      console.log(`[${jobId}] ✓ Captions ready`);
-    }
-
-    // ========== 5. FINAL RENDER ==========
-    console.log(`[${jobId}] Final render...`);
+    // Step 4: Create final video (SIMPLIFIED - no subtitles for now)
+    console.log(`[${jobId}] Creating final video...`);
     const output = path.join(workDir, "final.mp4");
 
-    const cmd = `ffmpeg -y \
-      -i "${merged}" \
-      -i "${audio}" \
-      -filter_complex "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920${subsFilter}[v]" \
-      -map "[v]" \
-      -map 1:a \
-      -c:v libx264 \
-      -preset fast \
-      -crf 23 \
-      -c:a aac \
-      -b:a 128k \
-      -shortest \
-      "${output}"`;
+    // SIMPLIFIED COMMAND - easier to debug
+    const finalCmd = `ffmpeg -y -i "${merged}" -i "${audio}" -vf "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920" -c:v libx264 -preset fast -crf 23 -c:a aac -b:a 128k -shortest "${output}"`;
+    
+    console.log(`[${jobId}] Running final render...`);
+    
+    try {
+      const { stderr } = await execPromise(finalCmd, { maxBuffer: 10 * 1024 * 1024 });
+      console.log(`[${jobId}] FFmpeg output: ${stderr.substring(stderr.length - 500)}`);
+    } catch (err) {
+      console.error(`[${jobId}] FFmpeg error:`, err.message);
+      console.error(`[${jobId}] Full stderr:`, err.stderr);
+      throw new Error(`FFmpeg render failed: ${err.message}`);
+    }
 
-    await execPromise(cmd);
-
+    // Check output
     const stats = await fs.stat(output);
-    console.log(`[${jobId}] ✓ Done! ${(stats.size / 1024 / 1024).toFixed(2)} MB\n`);
+    if (stats.size === 0) {
+      throw new Error("Output file is empty");
+    }
+    
+    console.log(`[${jobId}] ✓ Final video: ${(stats.size / 1024 / 1024).toFixed(2)} MB`);
+    console.log(`[${jobId}] === SUCCESS ===\n`);
 
     // Send response
     res.set({
       "Content-Type": "video/mp4",
-      "Content-Disposition": `attachment; filename="merged_${jobId}.mp4"`
+      "Content-Disposition": `attachment; filename="merged_${jobId}.mp4"`,
+      "Content-Length": stats.size
     });
 
     const stream = require("fs").createReadStream(output);
@@ -202,9 +193,12 @@ app.post("/merge", async (req, res) => {
 
   } catch (error) {
     console.error(`[${jobId}] ERROR:`, error.message);
+    console.error(`[${jobId}] Stack:`, error.stack);
+    
     res.status(500).json({ 
       error: "Merge failed", 
-      message: error.message 
+      message: error.message,
+      jobId
     });
     
     try {
@@ -213,14 +207,10 @@ app.post("/merge", async (req, res) => {
   }
 });
 
-// ============================================
-// START
-// ============================================
-
 app.listen(PORT, () => {
-  console.log(`\n🎬 Video Merger Service`);
+  console.log(`\n🎬 Video Merger Service v2`);
   console.log(`   Port: ${PORT}`);
-  console.log(`   POST /merge - Merge videos + audio + captions`);
+  console.log(`   Endpoint: POST /merge`);
   console.log(`\n✅ Ready!\n`);
 });
 
