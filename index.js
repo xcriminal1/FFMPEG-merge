@@ -102,3 +102,54 @@ app.post("/merge", async (req, res) => {
 app.listen(PORT, () =>
   console.log("✅ FAST & STABLE merge service running")
 );
+
+
+app.post("/merge-audio", async (req, res) => {
+  const id = uuid();
+  const dir = `/tmp/${id}`;
+  fs.mkdirSync(dir, { recursive: true });
+
+  try {
+    const { videoUrl, audioUrl } = req.body;
+
+    if (!videoUrl || !audioUrl) {
+      return res.status(400).json({
+        error: "videoUrl and audioUrl required"
+      });
+    }
+
+    const videoPath = `${dir}/video.mp4`;
+    const audioPath = `${dir}/audio.mp3`;
+    const output = `${dir}/final.mp4`;
+
+    // download inputs
+    await download(videoUrl, videoPath);
+    await download(audioUrl, audioPath);
+
+    // merge audio (SAFE)
+    await runFFmpeg([
+      "-y",
+      "-i", videoPath,
+      "-i", audioPath,
+      "-map", "0:v:0",
+      "-map", "1:a:0",
+      "-c:v", "copy",
+      "-c:a", "aac",
+      "-b:a", "96k",
+      "-ac", "1",
+      "-shortest",
+      "-movflags", "+faststart",
+      output
+    ]);
+
+    res.setHeader("Content-Type", "video/mp4");
+    fs.createReadStream(output).pipe(res);
+
+  } catch (e) {
+    console.error(e.message);
+    res.status(500).json({
+      error: "merge-audio failed",
+      ffmpeg: e.message.slice(0, 3000)
+    });
+  }
+});
