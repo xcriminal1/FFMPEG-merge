@@ -13,117 +13,178 @@ function runFFmpeg(args) {
   return new Promise((resolve, reject) => {
     const ff = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
-
     ff.stderr.on("data", d => stderr += d.toString());
     ff.on("close", code => {
-      if (code === 0) return resolve();
-      reject(new Error(stderr || "FFmpeg failed"));
+      if (code === 0) resolve();
+      else reject(new Error(stderr || "FFmpeg failed"));
     });
   });
 }
 
-/* ---------------- Routes ---------------- */
-
+/* ---------------- HEALTH ---------------- */
 app.get("/", (_, res) => {
-  res.json({ status: "ok", service: "FFmpeg Merge API (Resolution Safe)" });
+  res.json({ status: "ok", service: "FFmpeg Modular API" });
 });
 
-app.post("/merge", async (req, res) => {
+
+// =======================================================
+// 1️⃣ VIDEO MERGE ONLY (NO AUDIO, NO CAPTIONS)
+// =======================================================
+app.post("/merge-video", async (req, res) => {
   const jobId = uuid();
-  const output = `/tmp/${jobId}.mp4`;
+  const out = `/tmp/${jobId}_video.mp4`;
 
   try {
-    const { videos, audioUrl } = req.body;
+    const { videos } = req.body;
 
-    if (!Array.isArray(videos) || videos.length === 0) {
+    if (!Array.isArray(videos) || videos.length < 1) {
       return res.status(400).json({ error: "videos array required" });
     }
 
-    if (!audioUrl) {
-      return res.status(400).json({ error: "audioUrl required" });
-    }
+    const args = ["-y", "-loglevel", "error"];
 
-    if (videos.length > 10) {
-      return res.status(400).json({ error: "Max 10 videos allowed" });
-    }
-
-    /* ---------- FFmpeg args ---------- */
-    const args = [
-      "-y",
-      "-loglevel", "error"
-    ];
-
-    // Add video inputs
     videos.forEach(v => args.push("-i", v));
 
-    // Add audio input
-    args.push("-i", audioUrl);
-
-    /* ---------- Build filter_complex ---------- */
-
+    // normalize EACH input first
     const filters = [];
-
     videos.forEach((_, i) => {
       filters.push(
         `[${i}:v]` +
         `scale=1080:1920:force_original_aspect_ratio=increase,` +
-        `crop=1080:1920,` +
-        `setsar=1` +
+        `crop=1080:1920,setsar=1` +
         `[v${i}]`
       );
     });
 
     const concatInputs = videos.map((_, i) => `[v${i}]`).join("");
+    filters.push(`${concatInputs}concat=n=${videos.length}:v=1:a=0[v]`);
 
-    filters.push(
-      `${concatInputs}concat=n=${videos.length}:v=1:a=0[v]`
-    );
-
-    const filterComplex = filters.join(";");
-
-    /* ---------- Output ---------- */
     args.push(
-      "-filter_complex", filterComplex,
+      "-filter_complex", filters.join(";"),
       "-map", "[v]",
-      "-map", `${videos.length}:a?`,
       "-c:v", "libx264",
       "-preset", "ultrafast",
       "-crf", "28",
       "-pix_fmt", "yuv420p",
       "-movflags", "+faststart",
-      "-c:a", "aac",
-      "-b:a", "128k",
-      "-shortest",
       "-threads", "8",
-      output
+      out
     );
 
     await runFFmpeg(args);
 
     res.json({
       success: true,
-      jobId,
-      downloadUrl: `/download/${jobId}`
+      videoUrl: `/download/${jobId}_video`
     });
 
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      error: err.message
-    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
 });
 
-/* ---------------- Download ---------------- */
 
+// =======================================================
+// 2️⃣ AUDIO MERGE ONLY (NO VIDEO RE-ENCODE)
+// =======================================================
+app.post("/merge-audio", async (req, res) => {
+  const jobId = uuid();
+  const out = `/tmp/${jobId}_audio.mp4`;
+
+  try {
+    const { videoUrl, audioUrl } = req.body;
+
+    if (!videoUrl || !audioUrl) {
+      return res.status(400).json({ error: "videoUrl and audioUrl required" });
+    }
+
+    const args = [
+      "-y",
+      "-loglevel", "error",
+      "-i", videoUrl,
+      "-i", audioUrl,
+      "-map", "0:v:0",
+      "-map", "1:a:0",
+      "-c:v", "copy",
+      "-c:a", "aac",
+      "-b:a", "128k",
+      "-shortest",
+      out
+    ];
+
+    await runFFmpeg(args);
+
+    res.json({
+      success: true,
+      videoUrl: `/download/${jobId}_audio`
+    });
+
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// =======================================================
+// 3️⃣ CAPTIONS ONLY (LAST STEP)
+// =======================================================
+app.post("/add-captions", async (req, res) => {
+  const jobId = uuid();
+  const out = `/tmp/${jobId}_final.mp4`;
+
+  try {
+    const { videoUrl, captions } = req.body;
+
+    if (!videoUrl || !captions) {
+      return res.status(400).json({ error: "videoUrl and captions required" });
+    }
+
+    const drawtext = captions
+      .split(" ")
+      .map((w, i) =>
+        `drawtext=text='${w}':enable='between(t,${i * 0.6},${(i + 1) * 0.6})':` +
+        `x=(w-text_w)/2:y=h-220:fontsize=64:fontcolor=white:` +
+        `box=1:boxcolor=black@0.6`
+      )
+      .join(",");
+
+    const args = [
+      "-y",
+      "-loglevel", "error",
+      "-i", videoUrl,
+      "-vf", drawtext,
+      "-c:v", "libx264",
+      "-preset", "veryfast",
+      "-crf", "23",
+      "-pix_fmt", "yuv420p",
+      "-movflags", "+faststart",
+      "-threads", "8",
+      out
+    ];
+
+    await runFFmpeg(args);
+
+    res.json({
+      success: true,
+      videoUrl: `/download/${jobId}_final`
+    });
+
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
+// =======================================================
+// DOWNLOAD
+// =======================================================
 app.get("/download/:id", (req, res) => {
   const file = `/tmp/${req.params.id}.mp4`;
   if (!fs.existsSync(file)) return res.sendStatus(404);
-  res.download(file, "short.mp4");
+  res.download(file);
 });
 
-/* ---------------- Start ---------------- */
 
 app.listen(PORT, () => {
-  console.log(`🚀 FFmpeg Merge API (Resolution Safe) running on ${PORT}`);
+  console.log(`🚀 FFmpeg Modular API running on ${PORT}`);
 });

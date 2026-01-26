@@ -1,5 +1,5 @@
 {
-  "name": "ffmpeg-ultra-fast-merge",
+  "name": "ffmpeg-modular-api",
   "version": "1.0.0",
   "private": true,
   "main": "index.js",
