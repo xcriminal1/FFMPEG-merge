@@ -22,10 +22,10 @@ async function download(url, dest) {
 
 function runFFmpeg(args) {
   return new Promise((resolve, reject) => {
-    const p = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
-    let err = "";
-    p.stderr.on("data", d => err += d.toString());
-    p.on("close", c => c === 0 ? resolve() : reject(err));
+    const p = spawn("ffmpeg", args);
+    let stderr = "";
+    p.stderr.on("data", d => stderr += d.toString());
+    p.on("close", c => c === 0 ? resolve() : reject(new Error(stderr)));
     p.on("error", reject);
   });
 }
@@ -40,45 +40,65 @@ app.post("/merge", async (req, res) => {
     if (!Array.isArray(videos) || !videos.length)
       return res.status(400).json({ error: "videos required" });
 
-    const inputs = [];
+    const normalized = [];
+
+    // STEP 1: download + normalize each video
     for (let i = 0; i < videos.length; i++) {
-      const p = `${dir}/v${i}.mp4`;
-      await download(videos[i], p);
-      inputs.push(p);
+      const src = `${dir}/src${i}.mp4`;
+      const out = `${dir}/norm${i}.mp4`;
+
+      await download(videos[i], src);
+
+      await runFFmpeg([
+        "-y",
+        "-fflags", "+genpts",
+        "-i", src,
+        "-map_metadata", "-1",
+        "-vf",
+        "scale=360:640:force_original_aspect_ratio=decrease," +
+        "pad=360:640:(ow-iw)/2:(oh-ih)/2,fps=15",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "40",
+        "-pix_fmt", "yuv420p",
+        "-an",
+        out
+      ]);
+
+      normalized.push(out);
     }
+
+    // STEP 2: concat normalized clips (SAFE)
+    const listFile = `${dir}/list.txt`;
+    fs.writeFileSync(
+      listFile,
+      normalized.map(f => `file '${f}'`).join("\n")
+    );
 
     const output = `${dir}/merged.mp4`;
 
-    const filter =
-      inputs.map((_, i) => `[${i}:v]`).join("") +
-      `concat=n=${inputs.length}:v=1:a=0,` +
-      `scale=360:640:force_original_aspect_ratio=decrease,` +
-      `pad=360:640:(ow-iw)/2:(oh-ih)/2,` +
-      `fps=15,setpts=N/FRAME_RATE/TB`;
-
-    const args = [
-      ...inputs.flatMap(v => ["-i", v]),
-      "-filter_complex", filter,
-      "-c:v", "libx264",
-      "-preset", "ultrafast",
-      "-crf", "40",
-      "-pix_fmt", "yuv420p",
+    await runFFmpeg([
+      "-y",
+      "-f", "concat",
+      "-safe", "0",
+      "-i", listFile,
+      "-c", "copy",
       "-movflags", "+faststart",
-      "-threads", "0",
       output
-    ];
-
-    await runFFmpeg(args);
+    ]);
 
     res.setHeader("Content-Type", "video/mp4");
     fs.createReadStream(output).pipe(res);
 
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: "merge failed", detail: e.toString() });
+    console.error(e.message);
+    res.status(500).json({
+      error: "merge failed",
+      ffmpeg: e.message.slice(0, 4000)
+    });
   }
 });
 
 app.listen(PORT, () =>
-  console.log("⚡ ULTRA FAST video merge running")
+  console.log("✅ FAST & STABLE merge service running")
 );
