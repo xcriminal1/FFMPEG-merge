@@ -1,5 +1,5 @@
 {
-  "name": "ffmpeg-modular-api",
+  "name": "ffmpeg-merge-only",
   "version": "1.0.0",
   "private": true,
   "main": "index.js",
