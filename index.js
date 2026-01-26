@@ -8,7 +8,7 @@ const { v4: uuid } = require("uuid");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: "50mb" }));
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
   res.header("Access-Control-Allow-Methods", "*");
@@ -17,13 +17,14 @@ app.use((req, res, next) => {
   next();
 });
 
+/* ---------- DOWNLOAD ---------- */
 async function download(url, dest) {
   const writer = fs.createWriteStream(dest);
   const response = await axios({
     url,
     method: "GET",
     responseType: "stream",
-    timeout: 120000
+    timeout: 120000,
   });
   response.data.pipe(writer);
   return new Promise((resolve, reject) => {
@@ -32,28 +33,31 @@ async function download(url, dest) {
   });
 }
 
+/* ---------- FFMPEG ---------- */
 function runFFmpeg(args) {
   return new Promise((resolve, reject) => {
     const proc = spawn("ffmpeg", args);
     let stderr = "";
 
-    proc.stderr.on("data", d => stderr += d.toString());
+    proc.stderr.on("data", d => (stderr += d.toString()));
     proc.on("close", code => {
-      if (code === 0) resolve(stderr);
+      if (code === 0) resolve();
       else reject(new Error(stderr));
     });
     proc.on("error", reject);
   });
 }
 
+/* ---------- HEALTH ---------- */
 app.get("/", (req, res) => {
   res.json({ status: "ok", endpoint: "POST /merge" });
 });
 
+/* ---------- MERGE ---------- */
 app.post("/merge", async (req, res) => {
   const id = uuid();
   const dir = path.join("/tmp", id);
-  console.log(`[${id}] Start fast merge`);
+  console.log(`[${id}] merge start`);
 
   try {
     const { videos } = req.body;
@@ -63,26 +67,44 @@ app.post("/merge", async (req, res) => {
 
     fs.mkdirSync(dir, { recursive: true });
 
+    /* download */
     const files = [];
     for (let i = 0; i < videos.length; i++) {
-      const file = path.join(dir, `v${i}.mp4`);
-      await download(videos[i], file);
-      files.push(file);
+      const f = path.join(dir, `v${i}.mp4`);
+      await download(videos[i], f);
+      files.push(f);
     }
 
+    /* concat list */
     const listFile = path.join(dir, "list.txt");
     fs.writeFileSync(listFile, files.map(f => `file '${f}'`).join("\n"));
 
     const output = path.join(dir, "merged.mp4");
 
+    /* ---------- THE FIX ---------- */
     await runFFmpeg([
-      "-fflags", "+genpts",
+      "-y",
       "-f", "concat",
       "-safe", "0",
       "-i", listFile,
-      "-c", "copy",
-      "-vsync", "0",
-      "-avoid_negative_ts", "make_zero",
+
+      // normalize everything (REQUIRED)
+      "-vf", "scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2",
+      "-r", "24",
+
+      // HARD degrade = FAST
+      "-c:v", "libx264",
+      "-preset", "ultrafast",
+      "-crf", "35",
+      "-pix_fmt", "yuv420p",
+
+      // audio safe even if missing
+      "-c:a", "aac",
+      "-b:a", "64k",
+      "-ac", "1",
+
+      "-movflags", "+faststart",
+      "-shortest",
       output
     ]);
 
@@ -99,14 +121,15 @@ app.post("/merge", async (req, res) => {
     });
 
   } catch (err) {
-    console.error(`[${id}] Error`, err.message);
+    console.error(`[${id}] error`, err.message);
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     res.status(500).json({ error: err.message });
   }
 });
 
+/* ---------- START ---------- */
 app.listen(PORT, () => {
-  console.log(`⚡ Fast Video Merger on port ${PORT}`);
+  console.log(`⚡ Video merge service running on ${PORT}`);
 });
 
 module.exports = app;
