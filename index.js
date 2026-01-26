@@ -99,9 +99,7 @@ app.post("/merge", async (req, res) => {
   }
 });
 
-app.listen(PORT, () =>
-  console.log("✅ FAST & STABLE merge service running")
-);
+
 
 
 app.post("/merge-audio", async (req, res) => {
@@ -153,3 +151,8 @@ app.post("/merge-audio", async (req, res) => {
     });
   }
 });
+
+
+app.listen(PORT, () =>
+  console.log("✅ FAST & STABLE merge service running")
+);
