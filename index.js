@@ -9,127 +9,76 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: "50mb" }));
-app.use((req, res, next) => {
-  res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Methods", "*");
-  res.header("Access-Control-Allow-Headers", "*");
-  if (req.method === "OPTIONS") return res.sendStatus(200);
-  next();
-});
 
-/* ---------- DOWNLOAD ---------- */
 async function download(url, dest) {
-  const writer = fs.createWriteStream(dest);
-  const response = await axios({
-    url,
-    method: "GET",
-    responseType: "stream",
-    timeout: 120000,
-  });
-  response.data.pipe(writer);
-  return new Promise((resolve, reject) => {
-    writer.on("finish", resolve);
-    writer.on("error", reject);
+  const res = await axios({ url, method: "GET", responseType: "stream" });
+  const w = fs.createWriteStream(dest);
+  res.data.pipe(w);
+  return new Promise((r, e) => {
+    w.on("finish", r);
+    w.on("error", e);
   });
 }
 
-/* ---------- FFMPEG ---------- */
 function runFFmpeg(args) {
   return new Promise((resolve, reject) => {
-    const proc = spawn("ffmpeg", args);
-    let stderr = "";
-
-    proc.stderr.on("data", d => (stderr += d.toString()));
-    proc.on("close", code => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr));
-    });
-    proc.on("error", reject);
+    const p = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    p.stderr.on("data", d => err += d.toString());
+    p.on("close", c => c === 0 ? resolve() : reject(err));
+    p.on("error", reject);
   });
 }
 
-/* ---------- HEALTH ---------- */
-app.get("/", (req, res) => {
-  res.json({ status: "ok", endpoint: "POST /merge" });
-});
-
-/* ---------- MERGE ---------- */
 app.post("/merge", async (req, res) => {
   const id = uuid();
-  const dir = path.join("/tmp", id);
-  console.log(`[${id}] merge start`);
+  const dir = `/tmp/${id}`;
+  fs.mkdirSync(dir, { recursive: true });
 
   try {
     const { videos } = req.body;
-    if (!Array.isArray(videos) || videos.length === 0) {
-      return res.status(400).json({ error: "videos array required" });
-    }
+    if (!Array.isArray(videos) || !videos.length)
+      return res.status(400).json({ error: "videos required" });
 
-    fs.mkdirSync(dir, { recursive: true });
-
-    /* download */
-    const files = [];
+    const inputs = [];
     for (let i = 0; i < videos.length; i++) {
-      const f = path.join(dir, `v${i}.mp4`);
-      await download(videos[i], f);
-      files.push(f);
+      const p = `${dir}/v${i}.mp4`;
+      await download(videos[i], p);
+      inputs.push(p);
     }
 
-    /* concat list */
-    const listFile = path.join(dir, "list.txt");
-    fs.writeFileSync(listFile, files.map(f => `file '${f}'`).join("\n"));
+    const output = `${dir}/merged.mp4`;
 
-    const output = path.join(dir, "merged.mp4");
+    const filter =
+      inputs.map((_, i) => `[${i}:v]`).join("") +
+      `concat=n=${inputs.length}:v=1:a=0,` +
+      `scale=360:640:force_original_aspect_ratio=decrease,` +
+      `pad=360:640:(ow-iw)/2:(oh-ih)/2,` +
+      `fps=15,setpts=N/FRAME_RATE/TB`;
 
-    /* ---------- THE FIX ---------- */
-    await runFFmpeg([
-      "-y",
-      "-f", "concat",
-      "-safe", "0",
-      "-i", listFile,
-
-      // normalize everything (REQUIRED)
-      "-vf", "scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2",
-      "-r", "24",
-
-      // HARD degrade = FAST
+    const args = [
+      ...inputs.flatMap(v => ["-i", v]),
+      "-filter_complex", filter,
       "-c:v", "libx264",
       "-preset", "ultrafast",
-      "-crf", "35",
+      "-crf", "40",
       "-pix_fmt", "yuv420p",
-
-      // audio safe even if missing
-      "-c:a", "aac",
-      "-b:a", "64k",
-      "-ac", "1",
-
       "-movflags", "+faststart",
-      "-shortest",
+      "-threads", "0",
       output
-    ]);
+    ];
+
+    await runFFmpeg(args);
 
     res.setHeader("Content-Type", "video/mp4");
-    res.setHeader("Content-Disposition", `attachment; filename="merged.mp4"`);
+    fs.createReadStream(output).pipe(res);
 
-    const stream = fs.createReadStream(output);
-    stream.pipe(res);
-
-    stream.on("end", () => {
-      setTimeout(() => {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }, 3000);
-    });
-
-  } catch (err) {
-    console.error(`[${id}] error`, err.message);
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-    res.status(500).json({ error: err.message });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "merge failed", detail: e.toString() });
   }
 });
 
-/* ---------- START ---------- */
-app.listen(PORT, () => {
-  console.log(`⚡ Video merge service running on ${PORT}`);
-});
-
-module.exports = app;
+app.listen(PORT, () =>
+  console.log("⚡ ULTRA FAST video merge running")
+);
